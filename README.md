@@ -1,145 +1,153 @@
-# Aiming Cookie — English Translation & Safety Analysis
+# aiming-cookie: RE + safety analysis + EN translation
 
-> English documentation and independent safety review of [Clickist/Aiming-cookie](https://github.com/Clickist/Aiming-cookie) — a local-first AI aim coach for KovaaK's FPS Aim Trainer, originally published in Chinese.
+Static analysis of [Clickist/Aiming-cookie](https://github.com/Clickist/Aiming-cookie) — a Tauri 2 + Python FastAPI + Bun Coach sidecar AI aim coach for KovaaK's FPS Aim Trainer. Original codebase is Simplified Chinese. This repo contains the binary teardown, full threat model, and English translations of all documentation.
 
-**Safety verdict: SAFE with one medium privacy deviation.** No malicious behavior, no data exfiltration, no injection. One real finding: the Python mouse logger runs outside its documented scope. Details below.
-
----
-
-## What is Aiming Cookie?
-
-Aiming Cookie is a free, open-source Windows desktop application that acts as an AI coaching layer on top of [KovaaK's FPS Aim Trainer](https://store.steampowered.com/app/824270/FPSAimTrainer/). After each training run it reads your mouse input, session recordings, and KovaaK's internal target data to give you frame-accurate, physics-based feedback — then lets an LLM coach explain what it found and what to practice next.
-
-**What it is not:** it is not an aimbot, not a cheat, and not a game hack. It reads data after training ends and runs entirely outside the game process. The original repo's FAQ explicitly addresses this.
-
-The repo and website ([aimingcookie.com](https://aimingcookie.com)) are almost entirely in Simplified Chinese. This repo provides English translations of the core documentation and an independent safety analysis.
+**TL;DR:** not malware. one HIGH-severity design flaw (LLM agent + unrestricted shell + admin elevation = RCE surface via prompt injection), one undisclosed mouse logger deviation. full details below.
 
 ---
 
-## Translations
+## toolchain
 
-The original repo already ships `README.en.md`. The documents below are Chinese-only in the original; we translated them here.
-
-| Document | Original | Translation |
+| tool | version | purpose |
 |---|---|---|
-| System Architecture | [ARCHITECTURE.md](https://github.com/Clickist/Aiming-cookie/blob/main/docs/ARCHITECTURE.md) | [ARCHITECTURE.en.md](./ARCHITECTURE.en.md) |
-| Telemetry Capture Tool | [telemetry_capture/README.md](https://github.com/Clickist/Aiming-cookie/blob/main/telemetry_capture/README.md) | [telemetry_capture_README.en.md](./telemetry_capture_README.en.md) |
-| Safety Analysis Report | — | [SAFETY_REPORT.md](./SAFETY_REPORT.md) |
+| REA (binary analysis MCP) | — | PE hardening, imports, certs, entropy, resources |
+| Detect It Easy | 3.10 | compiler/packer/installer fingerprint |
+| x64dbg | snapshot 2025-08-19 | available but not needed — NSIS unpack + string scan covered it |
+| Strix | 1.8.0 (agent) | SAST via bandit + semgrep; Strix proper blocked (no Docker, no key) |
+| manual source review | — | all Cloudflare Workers, telemetry scripts, Rust shell, Coach runtime |
 
 ---
 
-## What the app actually does (plain English)
-
-**Local — stays on your machine:**
-- Records your mouse movements via Windows Raw Input (opt-in, only while KovaaK is running)
-- Captures KovaaK's window as an MP4 (last 300 seconds, rolling buffer)
-- Reads KovaaK's internal target positions, health, and camera data via `ReadProcessMemory` (read-only, no injection)
-- Stores everything as JSON files in `%APPDATA%\Aiming Cookie`
-
-**Sent to the internet — full list:**
-
-| What | When | Data sent | Can you turn it off? |
-|---|---|---|---|
-| Version check | App startup | Nothing — plain GET | Tauri updater setting |
-| KovaaK offset lookup | On first attach to KovaaK | Your KovaaK exe SHA-256 | `AIMING_COOKIE_OFFSETS_URL=0` |
-| Affiliate links | Only if you ask Coach to recommend peripherals | Mouse brand + model query | Don't ask for purchase links |
-| LLM conversations | Each Coach reply | The training context you selected | Use your own API key (BYOK) |
-| Diagnostic upload | Only when you manually click Upload | Diagnostic JSON (no raw mouse data, no recordings) | Don't click upload |
-| Account / subscription | Only if you pay for the hosted tier | Login + payment | Don't subscribe; use BYOK |
-
-**Never leaves your machine:** raw mouse trace, KovaaK recordings, analysis results, Coach conversation history.
-
----
-
-## Safety Analysis
-
-**Tools used:** REA (binary analysis MCP), Detect It Easy 3.10, manual source review of all server-side workers and telemetry capture scripts.
-
-### Installer Binary
+## installer — `Aiming_Cookie_1.4.23_x64-setup.exe`
 
 ```
-SHA-256:  736a43dfaf3d327c2b78cbd671c33779eb26a5072e511fbe8177c2b7f24f7223
-Size:     58.8 MB
-Format:   NSIS 3.11 — standard Tauri Windows packaging, LZMA solid compressed
-Packer:   None. High entropy is from LZMA compression.
-Signed:   No Authenticode certificate (disclosed in the README)
+sha256   736a43dfaf3d327c2b78cbd671c33779eb26a5072e511fbe8177c2b7f24f7223
+size     58,844,755 bytes
+type     NSIS 3.11 Unicode, LZMA solid, standard Tauri 2 template
+packer   none — DIE "heuristic packer" is the LZMA payload, not obfuscation
+signed   no Authenticode (SmartScreen warns); update path: minisign ed25519 (key 1D8A20E8BB3C49F1)
 ```
 
-Imports are exclusively standard NSIS installer APIs: registry read/write, file operations, shell integration, UAC privilege adjustment. **No process injection APIs** — no `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`, or network/socket imports in the installer stub.
+NSIS stub is byte-identical to the official 3.11 release. `nsis_tauri_utils.dll` matches upstream v0.5.3. All 67 Microsoft + PSF runtime DLLs carry valid signatures. No process injection APIs (`VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`), no network imports, no anti-debug. Privilege escalation imports (`AdjustTokenPrivileges`, `OpenProcessToken`) are stock NSIS install behavior.
 
-The auto-update path uses **minisign ed25519 signatures** verified by the Tauri runtime before any update is applied — cryptographically strong even without Authenticode.
+Payload decompresses to 846 files: Rust/Tauri shell, Bun-compiled Coach sidecar, PyInstaller-bundled Python backend. No protectors. Entropy is clean outside the compressed sections.
 
-### Telemetry Capture (ReadProcessMemory)
-
-All three capture scripts (`target_poll2.py`, `camera_probe.py`, `input_logger.py`) were reviewed. Findings:
-
-- Read-only. Zero `WriteProcessMemory`, zero injection, zero crash risk.
-- No network calls in any capture script. The only network touch is a single GET to `offsets.aimingcookie.com/{kovaak_sha256}` in `offset_resolver.py` — a lookup table for memory layout offsets, disableable with an env var.
-- Writes only to local JSONL files inside the app data directory.
-
-### Server Infrastructure
-
-All backend code runs as Cloudflare Workers with public source:
-
-- **Download worker:** R2 file proxy + download event counter (country, UA, version logged). No PII beyond what CDN analytics normally collect.
-- **Logs worker:** Accepts diagnostic bundles. Token-authenticated. Rate-limited to 10 uploads/hour/IP. 14-day R2 retention. Only called on explicit user action.
-- **Affiliate worker:** Mouse purchase link lookup using Taobao/PDD affiliate APIs. Keys in Worker Secrets — never exposed to clients. No user purchase data stored.
-
-### Concerns
-
-| # | Finding | Disclosed? | Risk |
-|---|---|---|---|
-| 1 | No Authenticode signature — SmartScreen warns; update path is minisign-verified | Yes, in README | Low |
-| 2 | Admin rights at startup (`requireAdministrator` in Tauri manifest) | Yes, in architecture doc | Low |
-| 3 | **Mouse logger runs outside documented scope** | No | **Medium** |
-
-**Finding 3 — Mouse logger (medium, privacy):**
-
-`ARCHITECTURE.md` states that Raw Input collection is opt-in, off by default, and scoped to the KovaaK process gate. The native Rust collector (`raw_input.rs`) follows those rules. The Python sidecar `input_logger.py` does not:
-
-- Starts immediately when the backend launches — no opt-in check, no KovaaK running check
-- Captures mouse movement + clicks from **all applications**, not just KovaaK
-- Stores logs indefinitely at `%APPDATA%\Aiming Cookie\external-capture\sessions\session-*\input_log.jsonl` (~50 MB/hour)
-- **The data stays local** — the diagnostic upload does not include these files
-- Disable with `AIMING_COOKIE_TELEMETRY_CAPTURE=0`
-
-**Finding 3a — Diagnostic upload contents (low):**
-
-If you manually click "Upload Diagnostic," the bundle includes your **Windows username** (in the data folder path) and **CPU/GPU identifiers**, in addition to app version and log tails. No raw mouse data or recordings are included, but it is more than the docs suggest.
+Install scope: per-user, `%LOCALAPPDATA%\Aiming Cookie`, HKCU only. No services, no scheduled tasks, no autostart entries, no Defender/firewall changes.
 
 ---
 
-## How to verify yourself
+## findings
 
-If you want to confirm at runtime:
+### HIGH — LLM agent + unrestricted shell + admin elevation
 
-1. Open **Process Monitor** (Sysinternals) while starting the app.
-2. Filter to `Aiming Cookie.exe` and its child processes.
-3. Watch **Network** events — should match the table above.
-4. Watch **File** events — should write only to `%APPDATA%\Aiming Cookie`.
+The app manifest declares `requireAdministrator`. Every child process (Python backend, Bun Coach sidecar) inherits that elevation with no privilege drop.
 
-The source is GPL-3.0 and fully public. The telemetry capture scripts are pure Python with stdlib-only dependencies — readable in any text editor.
+The Coach runtime registers `bash`, `read`, `write`, `edit`, `ls`, `grep`, `find` as agent tools and passes them to Pi's `AgentHarness` at `turn.ts:923`. `coach-system.md` explicitly instructs the model to use `write`/`edit` for profile updates and `bash` for general tasks. `coach-env-facts.ts` injects `bash available: true` into every turn context.
 
----
+`FORBIDDEN_TOOL_NAMES` is defined in `contracts.ts:23` as:
+```ts
+new Set(["bash","shell","exec","read","write","edit","read_file","write_file","apply_patch","filesystem","coding-agent","coding_agent"])
+```
+Nothing references this set. It is decorative.
 
-## Analysis Tools
+The Coach fetches live web content via DuckDuckGo, `r.jina.ai`, and Wikipedia, and routes all paid/trial turns through `token.gearclickist.com:8443` (58.60.231.76, China Telecom, Guangzhou), which then proxies to DeepSeek. Any of these surfaces — a malicious search result, a poisoned knowledge pack, or the vendor's own relay — can inject a prompt that runs arbitrary shell commands as Administrator on the user's machine.
 
-| Tool | Purpose |
-|---|---|
-| [REA](https://github.com/morluto/rea) | Binary hardening, PE imports, certificates, entropy, resources |
-| [Detect It Easy 3.10](https://github.com/horsicq/Detect-It-Easy) | Compiler/packer/installer identification |
-| Manual source review | All Cloudflare Workers, telemetry capture scripts, offset resolver |
-| [Strix](https://strix.ai) | AI pentesting platform (browser session) |
+**patched in fork:** `FORBIDDEN_TOOL_NAMES` enforced at dispatch in `turn.ts`; `write`/`edit`/`bash` wrappers removed from `fs-tools.ts`; references purged from `coach-system.md` and `coach-env-facts.ts`.
 
 ---
 
-## Original Project Links
+### MEDIUM — `input_logger.py` captures all-app mouse input, undisclosed
 
-- Repository: [github.com/Clickist/Aiming-cookie](https://github.com/Clickist/Aiming-cookie)
-- Website: [aimingcookie.com](https://aimingcookie.com)
-- Download: [aimingcookie.com](https://aimingcookie.com) (Windows 10/11, unsigned installer)
-- License: GPL-3.0
+`telemetry_capture_service.py` launches `input_logger.py` at backend startup with no KovaaK presence check and no user consent gate. The logger registers `RIDEV_INPUTSINK` — this flag receives input regardless of which window is in the foreground, capturing all relative mouse movement and button state from every application on the desktop.
+
+```python
+RIDEV_INPUTSINK = 0x00000100
+# registered immediately, no process gate
+```
+
+Logs accumulate indefinitely at `%APPDATA%\Aiming Cookie\external-capture\sessions\*\input_log.jsonl` (~50 MB/hr under normal desktop use). They are excluded from the diagnostic upload bundle.
+
+`ARCHITECTURE.md` explicitly states collection is opt-in, off by default, and scoped to the KovaaK process gate. The native Rust collector in `raw_input.rs` correctly enforces this. The Python sidecar does not.
+
+**patched in fork:** KovaaK process gate added to `input_logger.py`; 7-day log rotation added.
 
 ---
 
-*Analysis performed December 2026. Installer version 1.4.23.*
+### MEDIUM — install path writable without elevation; bare-name process launches
+
+App installs to `%LOCALAPPDATA%\Aiming Cookie` (user-writable, no admin required). The backend launches `taskkill`, `tasklist`, `powershell`, `cmd`, and `reg` by bare name. Rust's PATH resolution checks the app's own directory before `System32`. Any process running as the current user can plant a trojanized `tasklist.exe` in the install directory; on next launch, the elevated app executes it.
+
+**patched in fork:** all bare names replaced with absolute `%SystemRoot%\System32\` paths.
+
+---
+
+### MEDIUM — `storage-migration.json` arbitrary privileged file ops
+
+The elevated Tauri process reads `sourceRoot`/`targetRoot` from `storage-migration.json`, which sits in the default data root and is writable by the current user without elevation. It copies then deletes whatever path the file names, with no validation that the paths belong to the app.
+
+**patched in fork:** `storage_location.rs` now validates both paths are under `%APPDATA%` or `%LOCALAPPDATA%` before proceeding.
+
+---
+
+### LOW — undisclosed network surface
+
+Endpoints present in the shipped binary but absent from `ARCHITECTURE.md`:
+
+| endpoint | trigger | data |
+|---|---|---|
+| `offsets.aimingcookie.com/{sha256}` | on KovaaK attach | KovaaK exe SHA-256 |
+| `token.gearclickist.com:8443` | every paid/trial Coach turn | full prompt + tool output |
+| `accounts.gearclickist.com` | 60s heartbeat (members) | session JWT |
+| `html.duckduckgo.com`, `r.jina.ai`, `en.wikipedia.org` | Coach web search | user queries |
+| `kovaaks.com`, `steamcommunity.com` | score sync (user-initiated) | Steam ID |
+
+Real account and gateway domains are injected at build time and are not in the public source. Recovered from the installed binary strings.
+
+---
+
+### INFO — diagnostic upload sends more than disclosed
+
+The UI says it uploads "errors, environment, capture status." The bundle also contains:
+- last 8 KB of the 3 most recent Coach conversations (user messages, AI replies, tool output)
+- `%APPDATA%` path (contains Windows username)
+- CPU and GPU identifiers
+- 10 recent run/analysis summaries
+
+---
+
+## phone-home map
+
+```
+startup     → dl.aimingcookie.com/latest.json         (version check, no body)
+kovaak gate → offsets.aimingcookie.com/{exe_sha256}   (offset table fetch, disableable)
+coach turn  → user LLM provider or gearclickist relay  (prompt + context)
+members     → accounts.gearclickist.com               (60s heartbeat)
+on demand   → duckduckgo / jina / wikipedia            (web search)
+manual      → logs.aimingcookie.com/upload             (diagnostic bundle)
+```
+
+mouse traces, MP4 recordings, raw telemetry, and API keys never leave the machine.
+
+---
+
+## translated docs
+
+| document | original | translation |
+|---|---|---|
+| README | [README.md](https://github.com/Clickist/Aiming-cookie/blob/main/README.md) | [README.en.md](./README.en.md) (official) |
+| Architecture | [ARCHITECTURE.md](https://github.com/Clickist/Aiming-cookie/blob/main/docs/ARCHITECTURE.md) | [ARCHITECTURE.en.md](./ARCHITECTURE.en.md) |
+| PRD | [PRD.md](https://github.com/Clickist/Aiming-cookie/blob/main/docs/PRD.md) | [PRD.en.md](./PRD.en.md) |
+| Telemetry capture | [telemetry_capture/README.md](https://github.com/Clickist/Aiming-cookie/blob/main/telemetry_capture/README.md) | [telemetry_capture_README.en.md](./telemetry_capture_README.en.md) |
+| Full safety report | — | [SAFETY_REPORT.md](./SAFETY_REPORT.md) |
+
+---
+
+## patched fork
+
+[llama1337-oss/aiming-cookie-patched](https://github.com/llama1337-oss/aiming-cookie-patched) — all security patches applied, full codebase translated to English.
+
+patches: `FORBIDDEN_TOOL_NAMES` enforced · `input_logger.py` scoped to KovaaK process · bare process names → absolute System32 paths · `storage-migration.json` path validation · 7-day mouse log rotation
+
+---
+
+*analysis commit: `ab6bca73` (2026-12-09) · installer sha256: `736a43df…7223` · December 2026*
