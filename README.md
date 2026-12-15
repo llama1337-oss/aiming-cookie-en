@@ -146,6 +146,8 @@ mouse traces, MP4 recordings, raw telemetry, and API keys never leave the machin
 
 [llama1337-oss/aiming-cookie-patched](https://github.com/llama1337-oss/aiming-cookie-patched) — all security patches applied, full codebase translated to English.
 
+**Install and go:** Groq Llama 3.3 70B pre-connected via NSIS post-install hook. No account or API key needed on first launch. Additional providers (Gemini 2.5 Flash, DeepSeek Chat) available in Settings.
+
 patches: `FORBIDDEN_TOOL_NAMES` enforced · `input_logger.py` scoped to KovaaK process · bare process names → absolute System32 paths · `storage-migration.json` path validation · 7-day mouse log rotation
 
 ---
