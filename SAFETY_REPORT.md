@@ -2,7 +2,42 @@
 **Target:** https://github.com/Clickist/Aiming-cookie · https://aimingcookie.com  
 **Installer:** `Aiming_Cookie_1.4.23_x64-setup.exe` (SHA-256: `736a43dfaf3d327c2b78cbd671c33779eb26a5072e511fbe8177c2b7f24f7223`)  
 **Tools:** REA binary analysis · Detect It Easy 3.10 · Manual source review  
-**Verdict: SAFE** — no malicious behavior detected across binary, source, and network surface.
+**Verdict: SAFE with one medium privacy deviation** — no malicious behavior, no exfil, no injection. One finding: the Python mouse logger runs outside its documented scope. See Section 9.
+
+---
+
+## 9. Mouse Logger Deviation — Medium (Privacy)
+
+This finding was not in the original documentation review and was discovered by deep source analysis of the installed scripts.
+
+**What the docs say:** `ARCHITECTURE.md` states that Raw Input collection is opt-in, off by default, scoped to the KovaaK process gate, and must not capture other applications' background input.
+
+**What `input_logger.py` actually does:**
+- Started by the desktop backend immediately at launch — no opt-in check, no KovaaK presence check
+- Captures relative mouse movement and button clicks using a Windows Raw Input mode that receives events from **all applications**, not just KovaaK
+- Raw log files stored indefinitely at `%APPDATA%\Aiming Cookie\external-capture\sessions\session-*\input_log.jsonl` — no automatic cleanup
+- Estimated storage: ~50 MB/hour of normal desktop use
+
+**Mitigations:**
+- The data never leaves the machine (confirmed: the diagnostic upload does not include these files)
+- No keyboard logging, no screen position, no absolute coordinates
+- Disable the whole telemetry subsystem with `AIMING_COOKIE_TELEMETRY_CAPTURE=0`
+- The native Rust collector (`raw_input.rs`) does follow the documented rules (has both a toggle and a KovaaK check) — this deviation is specific to the Python sidecar
+
+**Risk classification:** Medium — privacy concern, not malicious. The data stays local. The intent is clearly to capture training data, not to surveil. But the behavior does not match the documentation.
+
+**Recommendation:** The backend should apply the same KovaaK gate to `input_logger.py` that the native collector uses, and add a cleanup schedule matching the architecture doc's stated intent.
+
+---
+
+## Additional Finding: Diagnostic Upload Contents
+
+The manual diagnostic upload (sent only when you click Upload) includes:
+- Your Windows username (embedded in the data folder path)
+- CPU and GPU identifiers
+- Log file tails (not raw mouse input, not telemetry recordings)
+
+This is more than just "app version" — if you use the diagnostic upload, be aware your username and hardware IDs are included.
 
 ---
 

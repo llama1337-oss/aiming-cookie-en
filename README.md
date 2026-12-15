@@ -2,7 +2,7 @@
 
 > English documentation and independent safety review of [Clickist/Aiming-cookie](https://github.com/Clickist/Aiming-cookie) — a local-first AI aim coach for KovaaK's FPS Aim Trainer, originally published in Chinese.
 
-**Safety verdict: SAFE.** No malicious behavior found across binary, source code, and network surface. Full report below.
+**Safety verdict: SAFE with one medium privacy deviation.** No malicious behavior, no data exfiltration, no injection. One real finding: the Python mouse logger runs outside its documented scope. Details below.
 
 ---
 
@@ -85,10 +85,27 @@ All backend code runs as Cloudflare Workers with public source:
 - **Logs worker:** Accepts diagnostic bundles. Token-authenticated. Rate-limited to 10 uploads/hour/IP. 14-day R2 retention. Only called on explicit user action.
 - **Affiliate worker:** Mouse purchase link lookup using Taobao/PDD affiliate APIs. Keys in Worker Secrets — never exposed to clients. No user purchase data stored.
 
-### Concerns (both disclosed)
+### Concerns
 
-1. **No Authenticode signature.** SmartScreen will warn. The update path is minisign-verified. This is a code-signing cost decision, stated clearly in the README.
-2. **Admin rights at startup.** Tauri manifest uses `requireAdministrator`. Used for install/uninstall hooks and system-level capture. Source shows no abuse of elevated access.
+| # | Finding | Disclosed? | Risk |
+|---|---|---|---|
+| 1 | No Authenticode signature — SmartScreen warns; update path is minisign-verified | Yes, in README | Low |
+| 2 | Admin rights at startup (`requireAdministrator` in Tauri manifest) | Yes, in architecture doc | Low |
+| 3 | **Mouse logger runs outside documented scope** | No | **Medium** |
+
+**Finding 3 — Mouse logger (medium, privacy):**
+
+`ARCHITECTURE.md` states that Raw Input collection is opt-in, off by default, and scoped to the KovaaK process gate. The native Rust collector (`raw_input.rs`) follows those rules. The Python sidecar `input_logger.py` does not:
+
+- Starts immediately when the backend launches — no opt-in check, no KovaaK running check
+- Captures mouse movement + clicks from **all applications**, not just KovaaK
+- Stores logs indefinitely at `%APPDATA%\Aiming Cookie\external-capture\sessions\session-*\input_log.jsonl` (~50 MB/hour)
+- **The data stays local** — the diagnostic upload does not include these files
+- Disable with `AIMING_COOKIE_TELEMETRY_CAPTURE=0`
+
+**Finding 3a — Diagnostic upload contents (low):**
+
+If you manually click "Upload Diagnostic," the bundle includes your **Windows username** (in the data folder path) and **CPU/GPU identifiers**, in addition to app version and log tails. No raw mouse data or recordings are included, but it is more than the docs suggest.
 
 ---
 
